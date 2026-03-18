@@ -1,0 +1,20 @@
+[
+{
+  "directory": "/home/wyh/code/task_scheduler/build",
+  "command": "/home/wyh/miniforge3/bin/c++  -I/home/wyh/code/task_scheduler/include -std=gnu++17 -o CMakeFiles/scheduler.dir/src/worker_thread.cpp.o -c /home/wyh/code/task_scheduler/src/worker_thread.cpp",
+  "file": "/home/wyh/code/task_scheduler/src/worker_thread.cpp",
+  "output": "CMakeFiles/scheduler.dir/src/worker_thread.cpp.o"
+},
+{
+  "directory": "/home/wyh/code/task_scheduler/build",
+  "command": "/home/wyh/miniforge3/bin/c++  -I/home/wyh/code/task_scheduler/include -std=gnu++17 -o CMakeFiles/scheduler.dir/src/scheduler.cpp.o -c /home/wyh/code/task_scheduler/src/scheduler.cpp",
+  "file": "/home/wyh/code/task_scheduler/src/scheduler.cpp",
+  "output": "CMakeFiles/scheduler.dir/src/scheduler.cpp.o"
+},
+{
+  "directory": "/home/wyh/code/task_scheduler/build",
+  "command": "/home/wyh/miniforge3/bin/c++  -I/home/wyh/code/task_scheduler/include -std=gnu++17 -o CMakeFiles/perception_demo.dir/examples/perception_demo.cpp.o -c /home/wyh/code/task_scheduler/examples/perception_demo.cpp",
+  "file": "/home/wyh/code/task_scheduler/examples/perception_demo.cpp",
+  "output": "CMakeFiles/perception_demo.dir/examples/perception_demo.cpp.o"
+}
+]
