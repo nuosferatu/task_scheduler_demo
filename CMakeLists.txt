@@ -21,3 +21,10 @@ target_link_libraries(scheduler PUBLIC Threads::Threads)
 # --- Demo ---
 add_executable(perception_demo examples/perception_demo.cpp)
 target_link_libraries(perception_demo PRIVATE scheduler)
+
+# copy compile_commands.json to root directory
+add_custom_command(TARGET perception_demo POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy
+    ${CMAKE_CURRENT_SOURCE_DIR}/build/compile_commands.json
+    ${CMAKE_CURRENT_SOURCE_DIR}/compile_commands.json
+)

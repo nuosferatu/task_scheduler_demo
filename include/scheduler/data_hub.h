@@ -20,6 +20,7 @@ public:
     }
 
     void put(const std::string& key, std::shared_ptr<void> value) {
+        printf("数据 %s 放入 DataHub\n", key.c_str());
         OnUpdate cb;
         {
             std::lock_guard<std::mutex> lock(mu_);

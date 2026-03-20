@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -19,7 +20,7 @@ struct WorkItem {
 };
 
 using TaskCompletedCallback =
-    std::function<void(uint64_t frame_id, const std::string& task_id)>;
+    std::function<void(uint64_t frame_id, const std::string& instance_id)>;
 
 class WorkerThread {
 public:
@@ -29,6 +30,9 @@ public:
 
     WorkerThread(const WorkerThread&) = delete;
     WorkerThread& operator=(const WorkerThread&) = delete;
+
+    // 每个 task_type 对应一个 Worker；首次出现的 executor 会写入，重复 task_type 若实现不同仅保留首个（避免静默覆盖）
+    void registerExecutorIfUnset(TaskNodeExecutor executor);
 
     void start();
     void stop();
@@ -44,6 +48,9 @@ private:
     ThreadSafeQueue<WorkItem> queue_;
     std::thread thread_;
     TaskCompletedCallback on_completed_;
+
+    std::mutex executor_mu_;
+    TaskNodeExecutor executor_;
 };
 
 }  // namespace scheduler

@@ -2,7 +2,9 @@
 
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "scheduler/data_hub.h"
@@ -10,31 +12,33 @@
 
 namespace scheduler {
 
-struct TaskNode {
-    std::string task_id;
+// 与 DataHub 交互的任务执行体：由调度器注册到对应 task_type 的 WorkerThread
+using TaskNodeExecutor =
+    std::function<std::unordered_map<std::string, std::shared_ptr<void>>(
+        const DataHub&)>;
+
+// 任务规格（与模板中的静态信息一致），由调度器持有并在多帧、多实例间共享
+struct TaskNodeSpec {
     std::string task_type;
     std::vector<std::string> input_keys;
     std::vector<std::string> output_keys;
     TaskPriority priority = TaskPriority::Normal;
-    std::atomic<TaskStatus> status{TaskStatus::Pending};
-    std::function<void(DataHub&)> execute;
     bool needs_priority_lock = false;
+};
+
+// 运行时实例：仅实例 id + 状态 + 指向共享规格的指针（不拷贝 keys / 不携带 executor）
+struct TaskNode {
+    std::string instance_id;
+    std::shared_ptr<const TaskNodeSpec> spec;
+    std::atomic<TaskStatus> status{TaskStatus::Pending};
 
     TaskNode() = default;
 
-    TaskNode(std::string id, std::string type,
-             std::vector<std::string> inputs,
-             std::vector<std::string> outputs,
-             TaskPriority prio, bool lock_required,
-             std::function<void(DataHub&)> exec)
-        : task_id(std::move(id)),
-          task_type(std::move(type)),
-          input_keys(std::move(inputs)),
-          output_keys(std::move(outputs)),
-          priority(prio),
-          status(TaskStatus::Pending),
-          execute(std::move(exec)),
-          needs_priority_lock(lock_required) {}
+    TaskNode(std::string instance_id_in,
+             std::shared_ptr<const TaskNodeSpec> spec_in)
+        : instance_id(std::move(instance_id_in)),
+          spec(std::move(spec_in)),
+          status(TaskStatus::Pending) {}
 
     TaskNode(const TaskNode&) = delete;
     TaskNode& operator=(const TaskNode&) = delete;

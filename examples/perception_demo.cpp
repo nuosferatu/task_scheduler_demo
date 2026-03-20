@@ -5,20 +5,21 @@
 #include <thread>
 #include <vector>
 
+// 演示：流水线跑完前主线程简单等待（也可用计数器/CV 等更精细同步）
+
 #include "scheduler/scheduler.h"
 #include "scheduler/task_flow.h"
 
 using namespace scheduler;
 
-// Simulated data types
-struct CameraImage {
+struct LeftImage {
     int width = 640, height = 480;
-    std::string tag = "raw_camera";
+    std::string tag = "left.raw";
 };
 
-struct LidarPoints {
-    int num_points = 10000;
-    std::string tag = "raw_lidar";
+struct RightImage {
+    int width = 640, height = 480;
+    std::string tag = "right.raw";
 };
 
 struct PreprocessedImage {
@@ -30,220 +31,204 @@ struct DetectionResult {
     std::string tag;
 };
 
-struct FusionResult {
-    std::string summary;
+struct DisparityResult {
+    std::string tag;
+    std::shared_ptr<void> disp;
+};
+
+struct MasksResult {
+    std::string tag;
+    std::shared_ptr<void> masks;
+};
+
+struct PointCloudResult {
+    std::string tag;
+    std::shared_ptr<void> pc;
+};
+
+struct SegImgResult {
+    std::string tag;
+    std::shared_ptr<void> seg_img;
 };
 
 static void simulateWork(const std::string& name, int ms) {
-    std::cout << "  [" << name << "] started\n";
+    std::cout << "  [" << name << "] 开始执行...\n";
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-    std::cout << "  [" << name << "] finished (" << ms << "ms)\n";
+    std::cout << "  [" << name << "] 执行完成 (" << ms << "ms)\n";
 }
 
-// ─── Task Flow 1: Camera obstacle detection ───
-// camera_image -> preprocess -> inference -> postprocess_det
-static TaskFlow buildCameraDetectionFlow() {
+static TaskFlow buildIgevFlow() {
     TaskFlow flow;
-    flow.flow_name = "camera_obstacle_detection";
+    flow.flow_name = "igev_flow";
     flow.should_run = [](const DataHub& hub) {
-        return hub.has("camera_image");
+        return hub.has("left.raw") && hub.has("right.raw");
     };
 
     flow.node_templates.push_back(TaskNodeTemplate{
-        "preprocess_camera", "preprocess",
-        {"camera_image"}, {"preprocessed_image"},
-        TaskPriority::Normal, false,
-        [](DataHub& hub) {
-            simulateWork("preprocess_camera", 30);
-            hub.put("preprocessed_image",
-                    std::make_shared<PreprocessedImage>());
+        "preprocess",
+        {"left.raw", "right.raw"},
+        {"left.preprocessed", "right.preprocessed"},
+        TaskPriority::Normal,
+        false,
+        [](const DataHub& /*hub*/) -> std::unordered_map<std::string, std::shared_ptr<void>> {
+            simulateWork("preprocess", 3000);
+            return {
+                {"left.preprocessed", std::make_shared<PreprocessedImage>()},
+                {"right.preprocessed", std::make_shared<PreprocessedImage>()}
+            };
         }
     });
 
     flow.node_templates.push_back(TaskNodeTemplate{
-        "infer_obstacle", "inference",
-        {"preprocessed_image"}, {"obstacle_raw"},
+        "igev.infer",
+        {"left.preprocessed", "right.preprocessed"},
+        {"igev.disp"},
         TaskPriority::High, true,
-        [](DataHub& hub) {
-            simulateWork("infer_obstacle", 80);
-            auto result = std::make_shared<DetectionResult>();
-            result->num_objects = 5;
-            result->tag = "obstacles";
-            hub.put("obstacle_raw", result);
+        [](const DataHub& /*hub*/) -> std::unordered_map<std::string, std::shared_ptr<void>> {
+            simulateWork("igev.infer", 8000);
+            auto result = std::make_shared<DisparityResult>();
+            result->tag = "igev.disp";
+            return {
+                {"igev.disp", result}
+            };
         }
     });
 
     flow.node_templates.push_back(TaskNodeTemplate{
-        "postprocess_obstacle", "postprocess",
-        {"obstacle_raw"}, {"obstacle_result"},
+        "igev.postprocess",
+        {"igev.disp"},
+        {"igev.pc"},
         TaskPriority::Normal, false,
-        [](DataHub& hub) {
-            simulateWork("postprocess_obstacle", 20);
-            auto raw = hub.get<DetectionResult>("obstacle_raw");
-            auto result = std::make_shared<DetectionResult>();
-            result->num_objects = raw->num_objects;
-            result->tag = "obstacle_filtered";
-            hub.put("obstacle_result", result);
+        [](const DataHub& hub) -> std::unordered_map<std::string, std::shared_ptr<void>> {
+            simulateWork("igev.postprocess", 2000);
+            auto result = std::make_shared<PointCloudResult>();
+            result->tag = "igev.pc";
+            return {{"igev.pc", result}};
         }
     });
+
+    // 数据就绪即回调（在此模拟发布下游），无需 promise/future 订阅
+    flow.on_data_ready.push_back(DataReadySubscription{
+        "igev.disp",
+        [](uint64_t frame_id, DataHub& hub) {
+            auto disp = hub.get<DisparityResult>("igev.disp");
+            if (!disp) return;
+            std::cout << "[on_data_ready] 帧 " << frame_id
+                      << " igev.disp 已就绪 -> 模拟发往下游 (tag=" << disp->tag
+                      << ")\n";
+        }});
+    flow.on_data_ready.push_back(DataReadySubscription{
+        "igev.pc",
+        [](uint64_t frame_id, DataHub& hub) {
+            auto pc = hub.get<PointCloudResult>("igev.pc");
+            if (!pc) return;
+            std::cout << "[on_data_ready] 帧 " << frame_id
+                      << " igev.pc 已就绪 -> 模拟发往下游 (tag=" << pc->tag
+                      << ")\n";
+        }});
 
     return flow;
 }
 
-// ─── Task Flow 2: Lidar SLAM localization ───
-// lidar_points -> preprocess_lidar -> infer_slam -> postprocess_slam
-static TaskFlow buildLidarSlamFlow() {
+static TaskFlow buildYolo11sSegFlow() {
     TaskFlow flow;
-    flow.flow_name = "lidar_slam";
+    flow.flow_name = "yolo11s_seg-flow";
+
     flow.should_run = [](const DataHub& hub) {
-        return hub.has("lidar_points");
+        return hub.has("left.raw");
     };
 
     flow.node_templates.push_back(TaskNodeTemplate{
-        "preprocess_lidar", "preprocess",
-        {"lidar_points"}, {"filtered_points"},
-        TaskPriority::Normal, false,
-        [](DataHub& hub) {
-            simulateWork("preprocess_lidar", 25);
-            hub.put("filtered_points",
-                    std::make_shared<LidarPoints>());
+        "preprocess",
+        {"left.raw", "right.raw"},
+        {"left.preprocessed", "right.preprocessed"},
+        TaskPriority::Normal,
+        false,
+        [](const DataHub& /*hub*/) -> std::unordered_map<std::string, std::shared_ptr<void>> {
+            simulateWork("preprocess", 3000);
+            return {
+                {"left.preprocessed", std::make_shared<PreprocessedImage>()},
+                {"right.preprocessed", std::make_shared<PreprocessedImage>()}
+            };
         }
     });
 
     flow.node_templates.push_back(TaskNodeTemplate{
-        "infer_slam", "inference",
-        {"filtered_points"}, {"slam_raw"},
-        TaskPriority::Normal, false,
-        [](DataHub& hub) {
-            simulateWork("infer_slam", 60);
-            auto result = std::make_shared<DetectionResult>();
-            result->tag = "slam_pose";
-            hub.put("slam_raw", result);
+        "yolo11s_seg.infer",
+        {"left.preprocessed"},
+        {"yolo11s_seg.masks"},
+        TaskPriority::Normal,
+        true,
+        [](const DataHub& /*hub*/) -> std::unordered_map<std::string, std::shared_ptr<void>> {
+            simulateWork("yolo11s_seg.infer", 5000);
+            auto result = std::make_shared<MasksResult>();
+            result->tag = "yolo11s_seg.masks";
+            return {
+                {"yolo11s_seg.masks", result}
+            };
         }
     });
 
     flow.node_templates.push_back(TaskNodeTemplate{
-        "postprocess_slam", "postprocess",
-        {"slam_raw"}, {"slam_result"},
-        TaskPriority::Normal, false,
-        [](DataHub& hub) {
-            simulateWork("postprocess_slam", 15);
-            hub.put("slam_result",
-                    std::make_shared<DetectionResult>(
-                        DetectionResult{0, "slam_final"}));
+        "yolo11s_seg.postprocess",
+        {"yolo11s_seg.masks"},
+        {"yolo11s_seg.seg_img"},
+        TaskPriority::Normal,
+        false,
+        [](const DataHub& hub) -> std::unordered_map<std::string, std::shared_ptr<void>> {
+            simulateWork("yolo11s_seg.postprocess", 2000);
+            auto result = std::make_shared<SegImgResult>();
+            result->tag = "yolo11s_seg.seg_img";
+            return {{"yolo11s_seg.seg_img", result}};
         }
     });
 
-    return flow;
-}
-
-// ─── Task Flow 3: Fusion (depends on both detection + slam results) ───
-static TaskFlow buildFusionFlow() {
-    TaskFlow flow;
-    flow.flow_name = "sensor_fusion";
-    flow.should_run = [](const DataHub& hub) {
-        return hub.has("camera_image") && hub.has("lidar_points");
-    };
-
-    flow.node_templates.push_back(TaskNodeTemplate{
-        "fusion_task", "fusion",
-        {"obstacle_result", "slam_result"}, {"fusion_result"},
-        TaskPriority::Low, false,
-        [](DataHub& hub) {
-            simulateWork("fusion_task", 40);
-            auto det = hub.get<DetectionResult>("obstacle_result");
-            auto slam = hub.get<DetectionResult>("slam_result");
-            auto result = std::make_shared<FusionResult>();
-            result->summary = "fused: " + std::to_string(det->num_objects)
-                              + " obstacles + " + slam->tag;
-            hub.put("fusion_result", result);
-        }
-    });
+    flow.on_data_ready.push_back(DataReadySubscription{
+        "yolo11s_seg.seg_img",
+        [](uint64_t frame_id, DataHub& hub) {
+            auto seg = hub.get<SegImgResult>("yolo11s_seg.seg_img");
+            if (!seg) return;
+            std::cout << "[on_data_ready] 帧 " << frame_id
+                      << " yolo11s_seg.seg_img 已就绪 -> 模拟发往下游 (tag="
+                      << seg->tag << ")\n";
+        }});
 
     return flow;
 }
 
 int main() {
-    std::cout << "=== Perception Task Scheduler Demo ===\n\n";
+    std::cout << "=== 感知任务调度器演示 ===\n\n";
 
     Scheduler sched;
 
-    sched.registerWorker("preprocess");
-    sched.registerWorker("inference");
-    sched.registerWorker("postprocess");
-    sched.registerWorker("fusion");
-
-    sched.registerTaskFlow(buildCameraDetectionFlow());
-    sched.registerTaskFlow(buildLidarSlamFlow());
-    sched.registerTaskFlow(buildFusionFlow());
+    // 根据注册的任务流中的 task_type 自动创建对应 worker
+    sched.registerTaskFlow(buildIgevFlow());
+    sched.registerTaskFlow(buildYolo11sSegFlow());
 
     sched.start();
 
-    // Simulate frame 1: both camera + lidar arrive simultaneously
-    std::cout << "--- Frame 1: Camera + Lidar ---\n";
-    auto cam = std::make_shared<CameraImage>();
-    auto lidar = std::make_shared<LidarPoints>();
+    std::cout << "收到第 1 帧的传感器数据\n";
+    auto left_img = std::make_shared<LeftImage>();
+    auto right_img = std::make_shared<RightImage>();
 
-    // 对感兴趣的中间结果先订阅 future
-    auto f_obstacle =
-        sched.waitForData(1, "obstacle_result");   // 检测结果
-    auto f_fusion =
-        sched.waitForData(1, "fusion_result");     // 融合结果
+    sched.onSensorData(1, "left.raw", std::static_pointer_cast<void>(left_img));
+    sched.onSensorData(1, "right.raw", std::static_pointer_cast<void>(right_img));
+    // 所有输入就位后，再显式实例化任务流并触发一次调度
+    sched.instantiateFlowsForFrame(1);
 
-    // 第一份传感器数据创建帧；第二份加入同一帧
-    auto frame1_future = sched.onSensorData(
-        1, "camera_image", std::static_pointer_cast<void>(cam));
-    sched.onSensorData(1, "lidar_points",
-                       std::static_pointer_cast<void>(lidar));
+    std::cout << "\n收到第 2 帧的传感器数据\n";
+    auto left_img2 = std::make_shared<LeftImage>();
+    auto right_img2 = std::make_shared<RightImage>();
 
-    // 业务线程异步处理：等到各自需要的 key 出现就发布
-    std::thread biz_thread1([f_obstacle, f_fusion, frame1_future]() {
-        std::cout << "BizThread1 waiting obstacle_result...\n";
-        auto obstacle_any = f_obstacle.get();
-        auto obstacle = std::static_pointer_cast<DetectionResult>(obstacle_any);
-        std::cout << "[BizThread1] obstacle_result ready: "
-                  << obstacle->tag << ", objects=" << obstacle->num_objects
-                  << "\n";
+    sched.onSensorData(2, "left.raw", std::static_pointer_cast<void>(left_img2));
+    sched.onSensorData(2, "right.raw", std::static_pointer_cast<void>(right_img2));
+    // 第二帧同样在输入全部写入后再实例化任务流
+    sched.instantiateFlowsForFrame(2);
 
-        std::cout << "BizThread1 waiting fusion_result...\n";
-        auto fusion_any = f_fusion.get();
-        auto fusion = std::static_pointer_cast<FusionResult>(fusion_any);
-        std::cout << "[BizThread1] fusion_result ready: "
-                  << fusion->summary << "\n";
-
-        // 如仍需最终帧上下文快照，可以再等整帧结束
-        auto frame_result = frame1_future.get();
-        std::cout << "[BizThread1] frame1 done, success="
-                  << frame_result.success << "\n";
-    });
-
-    // Simulate frame 2: camera only
-    std::cout << "\n--- Frame 2: Camera Only ---\n";
-    auto cam2 = std::make_shared<CameraImage>();
-
-    auto f_obstacle2 =
-        sched.waitForData(2, "obstacle_result");
-    auto frame2_future = sched.onSensorData(
-        2, "camera_image", std::static_pointer_cast<void>(cam2));
-
-    std::thread biz_thread2([f_obstacle2, frame2_future]() {
-        std::cout << "BizThread2 waiting obstacle_result(frame2)...\n";
-        auto obstacle_any = f_obstacle2.get();
-        auto obstacle = std::static_pointer_cast<DetectionResult>(obstacle_any);
-        std::cout << "[BizThread2] obstacle_result(frame2): "
-                  << obstacle->tag << ", objects=" << obstacle->num_objects
-                  << "\n";
-
-        auto frame_result = frame2_future.get();
-        std::cout << "[BizThread2] frame2 done, success="
-                  << frame_result.success << "\n";
-    });
-
-    // 主线程不阻塞业务，只在退出前 join
-    biz_thread1.join();
-    biz_thread2.join();
+    std::cout << "\n等待两帧流水线与 on_data_ready 回调完成（演示用固定延时）...\n";
+    std::this_thread::sleep_for(std::chrono::seconds(35));
 
     sched.stop();
-    std::cout << "\n=== Demo finished ===\n";
+    std::cout << "\n=== 演示结束 ===\n";
     return 0;
 }
